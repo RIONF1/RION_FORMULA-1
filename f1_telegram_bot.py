@@ -194,6 +194,40 @@ def telegram_api_request(method: str, payload: dict) -> bool:
         return False
 
 
+def verify_telegram_target() -> None:
+    """Verifică tokenul botului și accesul la chat/canal/grupă."""
+    try:
+        me_resp = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getMe", timeout=15
+        ).json()
+        if me_resp.get("ok"):
+            logger.info("Bot activ: @%s", me_resp["result"].get("username"))
+        else:
+            logger.error("Token Telegram invalid: %s", me_resp.get("description"))
+
+        chat_resp = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getChat",
+            params={"chat_id": TELEGRAM_CHANNEL_ID},
+            timeout=15,
+        ).json()
+        if chat_resp.get("ok"):
+            res = chat_resp["result"]
+            logger.info(
+                "Țintă Telegram găsită: %s (type=%s, id=%s)",
+                res.get("title") or res.get("username"),
+                res.get("type"),
+                res.get("id"),
+            )
+        else:
+            logger.error(
+                "getChat a eșuat pentru %s: %s",
+                TELEGRAM_CHANNEL_ID,
+                chat_resp.get("description"),
+            )
+    except requests.RequestException as exc:
+        logger.error("Eroare la verificarea țintei Telegram: %s", exc)
+
+
 def post_news_to_telegram(
     title_ro: str,
     summary_ro: str,
@@ -283,7 +317,9 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
 
         logger.info("Verific sursa: %s", source_name)
         try:
-            parsed_feed = feedparser.parse(feed_url)
+            resp = requests.get(feed_url, headers=HTTP_HEADERS, timeout=15)
+            resp.raise_for_status()
+            parsed_feed = feedparser.parse(resp.text)
         except Exception as exc:
             logger.error("Nu s-a putut citi feed-ul %s: %s", source_name, exc)
             continue
@@ -338,6 +374,7 @@ def main() -> None:
         return
 
     logger.info("Botul de știri Formula 1 a pornit!")
+    verify_telegram_target()
     is_first_run = not os.path.exists(HISTORY_FILE)
     posted_ids = load_posted_history()
 
