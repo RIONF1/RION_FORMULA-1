@@ -348,6 +348,15 @@ def post_news_to_telegram(
 
     return telegram_api_request(
         "sendMessage",
+        {
+            "chat_id": TELEGRAM_CHANNEL_ID,
+            "text": caption,
+            "parse_mode": "HTML",
+            "disable_web_page_preview": False,
+        },
+    )
+
+
 def is_formula1_news(title: str, summary: str, link: str) -> bool:
     """Verifică dacă o știre este strict despre Formula 1."""
     haystack = f"{title} {summary} {link}"
