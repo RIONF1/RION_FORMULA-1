@@ -2,16 +2,15 @@ name: Formula 1 Telegram Bot
 
 on:
 schedule:
-# Rulează automat la fiecare 30 de minute (UTC)
 - cron: "*/30 * * * *"
 workflow_dispatch:
-# Permite pornirea manuală din tab-ul Actions
+
+permissions:
+contents: write
 
 jobs:
 run-bot:
 runs-on: ubuntu-latest
-permissions:
-contents: write
 
 steps:
   - name: Checkout repository
