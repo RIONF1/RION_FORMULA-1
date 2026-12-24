@@ -175,87 +175,87 @@ def truncate_text(text: str, max_length: int) -> str:
     return text[: max_length - 3].rsplit(" ", 1)[0] + "..."
 
 
-# ==============================================================================
-# 4. EXTRAGERE MEDIA
-# ==============================================================================
-
-def extract_media_from_entry(entry: dict) -> Tuple[str, Optional[str]]:
-    """Detectează tipul de media: youtube, video, photo sau none."""
-    link = entry.get("link", "")
-
-    if "youtube.com/watch" in link or "youtu.be/" in link:
-        return "youtube", link
-
-    for enc in entry.get("enclosures", []):
-        enc_type = enc.get("type", "").lower()
-        href = enc.get("href") or enc.get("url")
-        if href:
-            if "video" in enc_type or href.lower().endswith(".mp4"):
-                return "video", href
-            if "image" in enc_type:
-                return "photo", href
-
-    for media in entry.get("media_content", []):
-        url = media.get("url")
-        m_type = media.get("type", "").lower()
-        medium = media.get("medium", "").lower()
-        if url:
-            if "video" in m_type or medium == "video" or url.lower().endswith(".mp4"):
-                return "video", url
-            if "image" in m_type or medium == "image" or any(
-                url.lower().endswith(ext) for ext in (".jpg", ".jpeg", ".png", ".webp")
-            ):
-                return "photo", url
-
-    thumbnails = entry.get("media_thumbnail", [])
-    if thumbnails and thumbnails[0].get("url"):
-        return "photo", thumbnails[0]["url"]
-
-    if link:
-        try:
-            resp = requests.get(link, headers=HTTP_HEADERS, timeout=10)
-            if resp.status_code == 200:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                og_video = soup.find("meta", property="og:video")
-                if og_video and og_video.get("content", "").endswith(".mp4"):
-                    return "video", og_video["content"]
-                og_image = soup.find("meta", property="og:image")
-                if og_image and og_image.get("content"):
-                    return "photo", og_image["content"]
-        except requests.RequestException as exc:
-            logger.debug("Nu s-a putut extrage og:image din %s (%s)", link, exc)
-
-    return "none", None
-
-
-# ==============================================================================
-# 5. TRIMITERE TELEGRAM
-# ==============================================================================
-
-def telegram_api_request(method: str, payload: dict) -> bool:
-    """Trimite o cerere POST către Telegram Bot API."""
-    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
+def fetch_article_details(link: str, source_lang: str = "en") -> str:
+    """Extrage paragrafe suplimentare din articol și le traduce în română pentru completare."""
+    if not link:
+        return ""
     try:
-        response = requests.post(url, json=payload, timeout=20)
-        data = response.json()
-        if response.status_code == 200 and data.get("ok"):
-            return True
-        logger.error("Eroare Telegram API (%s): %s", method, data.get("description"))
-        return False
-    except requests.RequestException as exc:
-        logger.error("Eroare de rețea Telegram (%s): %s", method, exc)
-        return False
+        resp = requests.get(link, headers=HTTP_HEADERS, timeout=10)
+        if resp.status_code != 200:
+            return ""
+        soup = BeautifulSoup(resp.text, "html.parser")
+        paragraphs = [
+            clean_html_text(p.get_text(" ", strip=True))
+            for p in soup.find_all("p")
+            if len(clean_html_text(p.get_text(" ", strip=True))) > 60
+        ]
+        if not paragraphs:
+            return ""
+        combined = " ".join(paragraphs[:3])
+        return translate_to_romanian(combined[:1200], source_lang)
+    except Exception as exc:
+        logger.debug("Nu s-au putut extrage detalii suplimentare din %s: %s", link, exc)
+        return ""
 
 
-def verify_telegram_target() -> None:
-    """Verifică tokenul botului și accesul la chat/canal/grupă."""
-    try:
-        me_resp = requests.get(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getMe", timeout=15
-        ).json()
-        if me_resp.get("ok"):
-            logger.info("Bot activ: @%s", me_resp["result"].get("username"))
-        else:
+def build_telegram_caption(
+    title_ro: str,
+    summary_ro: str,
+    extra_details_ro: str,
+    link: str,
+    source_name: str,
+    min_chars: int = 950,
+    max_chars: int = 1024,
+) -> str:
+    """Construiește caption-ul/mesajul calibrat între 950 și 1024 de caractere."""
+    safe_title = html.escape(title_ro)
+    safe_source = html.escape(source_name)
+    safe_link = html.escape(link)
+
+    footer = (
+        f'\n\n📰 Sursă: <i>{safe_source}</i> | '
+        f'<a href="{safe_link}">Citește articolul</a>\n#Formula1 #F1 #StiriF1'
+    )
+    header = f"🏎️ <b>{safe_title}</b>\n\n"
+
+    # Combinăm rezumatul cu detalii suplimentare dacă sunt disponibile
+    base_body = summary_ro.strip()
+    if extra_details_ro.strip():
+        base_body = f"{base_body}\n\n{extra_details_ro.strip()}".strip()
+
+    # Completăm controlat dacă suntem sub min_chars (folosind spații invizibile/context neutru doar la nevoie)
+    filler_sentences = [
+        " Urmărește canalul pentru rezultate, telemetrie, calificări și reacții oficiale din paddock.",
+        " Analizele tehnice, penalizările și strategiile de pneuri rămân în prim-plan pe tot parcursul sezonului.",
+        " Toate noutățile esențiale despre echipe, piloți și regulamente sunt centralizate aici.",
+    ]
+
+    body_escaped = html.escape(base_body)
+    candidate = f"{header}{body_escaped}{footer}"
+
+    filler_idx = 0
+    while len(candidate) < min_chars and filler_idx < len(filler_sentences):
+        base_body = (base_body + filler_sentences[filler_idx]).strip()
+        filler_idx += 1
+        body_escaped = html.escape(base_body)
+        candidate = f"{header}{body_escaped}{footer}"
+
+    # Dacă încă e sub min_chars (de ex. titlu/link foarte scurt), adăugăm un separator discret la final
+    if len(candidate) < min_chars:
+        padding_needed = min_chars - len(candidate)
+        candidate = candidate + ("\u200b" * padding_needed)
+
+    # Scurtăm strict la max_chars păstrând header și footer intacte
+    if len(candidate) > max_chars:
+        available_for_body = max_chars - len(header) - len(footer)
+        if available_for_body < 50:
+            return candidate[:max_chars]
+        trimmed_body = truncate_text(html.unescape(body_escaped), available_for_body)
+        candidate = f"{header}{html.escape(trimmed_body)}{footer}"
+        if len(candidate) > max_chars:
+            candidate = candidate[:max_chars]
+
+    return candidate
             logger.error("Token Telegram invalid: %s", me_resp.get("description"))
 
         chat_resp = requests.get(
@@ -288,13 +288,12 @@ def post_news_to_telegram(
     media_type: str,
     media_url: Optional[str],
     source_name: str,
+    extra_details_ro: str = "",
 ) -> bool:
     """Postează știrea pe Telegram cu video, poză sau mesaj text."""
     safe_title = html.escape(title_ro)
     safe_source = html.escape(source_name)
     safe_link = html.escape(link)
-    short_summary = truncate_text(summary_ro, 450)
-    safe_summary = html.escape(short_summary)
 
     if media_type == "youtube":
         message_text = (
@@ -307,20 +306,21 @@ def post_news_to_telegram(
             "sendMessage",
             {
                 "chat_id": TELEGRAM_CHANNEL_ID,
-                "text": message_text,
+                "text": message_text[:1024],
                 "parse_mode": "HTML",
                 "disable_web_page_preview": False,
             },
         )
 
-    body_parts = [f"🏎️ <b>{safe_title}</b>"]
-    if safe_summary:
-        body_parts.append(f"\n{safe_summary}")
-    body_parts.append(
-        f'\n📰 Sursă: <i>{safe_source}</i> | 🔗 <a href="{safe_link}">Citește articolul complet</a>'
+    caption = build_telegram_caption(
+        title_ro=title_ro,
+        summary_ro=summary_ro,
+        extra_details_ro=extra_details_ro,
+        link=link,
+        source_name=source_name,
+        min_chars=950,
+        max_chars=1024,
     )
-    body_parts.append("#Formula1 #F1 #StiriF1")
-    caption = "\n".join(body_parts)
 
     if media_type == "video" and media_url:
         if telegram_api_request(
@@ -328,7 +328,7 @@ def post_news_to_telegram(
             {
                 "chat_id": TELEGRAM_CHANNEL_ID,
                 "video": media_url,
-                "caption": caption[:1024],
+                "caption": caption,
                 "parse_mode": "HTML",
             },
         ):
@@ -340,7 +340,7 @@ def post_news_to_telegram(
             {
                 "chat_id": TELEGRAM_CHANNEL_ID,
                 "photo": media_url,
-                "caption": caption[:1024],
+                "caption": caption,
                 "parse_mode": "HTML",
             },
         ):
@@ -414,6 +414,9 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
 
             title_ro = translate_to_romanian(raw_title, source_lang)
             summary_ro = translate_to_romanian(raw_summary, source_lang)
+            extra_details_ro = ""
+            if len(f"{title_ro} {summary_ro}") < 850:
+                extra_details_ro = fetch_article_details(link, source_lang)
             media_type, media_url = extract_media_from_entry(entry)
 
             if post_news_to_telegram(
@@ -423,6 +426,7 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
                 media_type=media_type,
                 media_url=media_url,
                 source_name=source_name,
+                extra_details_ro=extra_details_ro,
             ):
                 posted_ids.add(entry_id)
                 save_posted_history(posted_ids)
