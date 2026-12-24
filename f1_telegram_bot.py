@@ -13,7 +13,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import feedparser
 import requests
 from bs4 import BeautifulSoup
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
 # ==============================================================================
 # 1. CONFIGURARE
@@ -102,17 +102,39 @@ def clean_html_text(raw_html: str) -> str:
 
 
 def translate_to_romanian(text: str, source_lang: str = "en") -> str:
-    """Traduce textul în română prin deep-translator."""
+    """Traduce textul în română cu retry și fallback la MyMemory."""
     if not text or source_lang == "ro":
         return text
+
+    safe_text = text[:4500]
+
+    # Încercări cu backoff pentru GoogleTranslator (evită 429 / too many requests)
+    for attempt in range(3):
+        try:
+            time.sleep(1.5 + attempt * 1.5)
+            translated = GoogleTranslator(source=source_lang or "auto", target="ro").translate(
+                safe_text
+            )
+            if translated and translated.strip():
+                return translated.strip()
+        except Exception as exc:
+            logger.warning(
+                "GoogleTranslator încercarea %d/3 a eșuat (%s).", attempt + 1, exc
+            )
+
+    # Fallback pe MyMemoryTranslator (limită mai mică, tăiem textul la 450 caractere)
     try:
-        safe_text = text[:4500]
-        translator = GoogleTranslator(source="auto", target="ro")
-        translated = translator.translate(safe_text)
-        return translated if translated else text
+        time.sleep(1.0)
+        fallback_text = safe_text[:450]
+        translated = MyMemoryTranslator(source="en-GB", target="ro-RO").translate(
+            fallback_text
+        )
+        if translated and translated.strip():
+            return translated.strip()
     except Exception as exc:
-        logger.warning("Traducerea a eșuat (%s). Se păstrează originalul.", exc)
-        return text
+        logger.warning("MyMemoryTranslator a eșuat (%s). Se păstrează originalul.", exc)
+
+    return text
 
 
 def truncate_text(text: str, max_length: int) -> str:
