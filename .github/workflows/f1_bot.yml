@@ -1,0 +1,43 @@
+name: Formula 1 Telegram Bot
+
+on:
+schedule:
+# Rulează automat la fiecare 30 de minute (UTC)
+- cron: "*/30 * * * *"
+workflow_dispatch:
+# Permite pornirea manuală din tab-ul Actions
+
+jobs:
+run-bot:
+runs-on: ubuntu-latest
+permissions:
+contents: write
+
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v4
+
+  - name: Set up Python
+    uses: actions/setup-python@v5
+    with:
+      python-version: "3.11"
+
+  - name: Install dependencies
+    run: |
+      python -m pip install --upgrade pip
+      pip install feedparser requests beautifulsoup4 deep-translator
+
+  - name: Run F1 bot (single cycle)
+    env:
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+      RUN_ONCE: "true"
+    run: python f1_telegram_bot.py
+
+  - name: Save posted history
+    run: |
+      git config user.name "github-actions[bot]"
+      git config user.email "github-actions[bot]@users.noreply.github.com"
+      git add posted_f1_news.json || true
+      git diff --staged --quiet || git commit -m "Update posted F1 news history [skip ci]"
+      git push
