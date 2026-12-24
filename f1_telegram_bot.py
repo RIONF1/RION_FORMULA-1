@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from typing import Dict, List, Optional, Set, Tuple
+import re
 
 import feedparser
 import requests
@@ -22,26 +23,56 @@ from deep_translator import GoogleTranslator, MyMemoryTranslator
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "PUNE_AICI_TOKENUL_DE_LA_BOTFATHER")
 TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "@username_canalul_tau_f1")
 
-CHECK_INTERVAL_SECONDS = 900
+CHECK_INTERVAL_SECONDS = 7200
 HISTORY_FILE = "posted_f1_news.json"
 RUN_ONCE = os.getenv("RUN_ONCE", "false").lower() in ("1", "true", "yes")
 MAX_POSTS_PER_FEED_PER_CYCLE = 2
 
+F1_KEYWORDS_PATTERN = re.compile(
+    r"\b("
+    r"formula\s*1|formula\s*one|f1|grand\s*prix|gp| FIA|paddock|pit\s*stop|pitlane|pole\s*position|"
+    r"drs|ers|verstappen|leclerc|hamilton|norris|russell|piastri|alonso|sainz|antonelli|bearman|"
+    r"red\s*bull|ferrari|mercedes|mclaren|aston\s*martin|alpine|williams|haas|racing\s*bulls|audi|cadillac"
+    r")\b",
+    re.IGNORECASE,
+)
+
 RSS_FEEDS: List[Dict[str, str]] = [
+    {
+        "name": "Formula 1 Oficial",
+        "url": "https://www.formula1.com/en/latest/all.xml",
+        "lang": "en",
+        "strict_f1": "false",
+    },
     {
         "name": "Motorsport.com F1",
         "url": "https://www.motorsport.com/rss/f1/news/",
         "lang": "en",
+        "strict_f1": "false",
     },
     {
         "name": "Autosport F1",
         "url": "https://www.autosport.com/rss/f1/news/",
         "lang": "en",
+        "strict_f1": "false",
+    },
+    {
+        "name": "Eurosport RO",
+        "url": "https://www.eurosport.ro/rss.xml",
+        "lang": "ro",
+        "strict_f1": "true",
+    },
+    {
+        "name": "MotorsportNews RO",
+        "url": "https://www.motorsportnews.ro/feed/",
+        "lang": "ro",
+        "strict_f1": "true",
     },
     {
         "name": "Formula 1 Oficial (YouTube)",
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCB_qr75-ydFVKSF9Dmo6izg",
         "lang": "en",
+        "strict_f1": "false",
     },
 ]
 
@@ -317,18 +348,13 @@ def post_news_to_telegram(
 
     return telegram_api_request(
         "sendMessage",
-        {
-            "chat_id": TELEGRAM_CHANNEL_ID,
-            "text": caption,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": False,
-        },
-    )
+def is_formula1_news(title: str, summary: str, link: str) -> bool:
+    """Verifică dacă o știre este strict despre Formula 1."""
+    haystack = f"{title} {summary} {link}"
+    if "/formula-1/" in link.lower() or "/f1/" in link.lower():
+        return True
+    return bool(F1_KEYWORDS_PATTERN.search(haystack))
 
-
-# ==============================================================================
-# 6. BUCLA PRINCIPALĂ
-# ==============================================================================
 
 def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) -> None:
     """Verifică feed-urile RSS și publică știrile noi."""
@@ -336,6 +362,7 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
         source_name = feed_info["name"]
         feed_url = feed_info["url"]
         source_lang = feed_info.get("lang", "en")
+        strict_f1 = feed_info.get("strict_f1", "true").lower() == "true"
 
         logger.info("Verific sursa: %s", source_name)
         try:
@@ -371,6 +398,11 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
             raw_summary = clean_html_text(
                 entry.get("summary", "") or entry.get("description", "")
             )
+
+            if strict_f1 and not is_formula1_news(raw_title, raw_summary, link):
+                logger.debug("Sărită (nu este F1): %s", raw_title)
+                continue
+
             title_ro = translate_to_romanian(raw_title, source_lang)
             summary_ro = translate_to_romanian(raw_summary, source_lang)
             media_type, media_url = extract_media_from_entry(entry)
