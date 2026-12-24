@@ -2,7 +2,7 @@
 BOT TELEGRAM AUTOMAT PENTRU ȘTIRI FORMULA 1 (ÎN LIMBA ROMÂNĂ)
 Rulează atât local, cât și în GitHub Actions (când RUN_ONCE=true).
 """
-
+from datetime import datetime, timezone
 import html
 import json
 import logging
@@ -27,6 +27,7 @@ CHECK_INTERVAL_SECONDS = 7200
 HISTORY_FILE = "posted_f1_news.json"
 RUN_ONCE = os.getenv("RUN_ONCE", "false").lower() in ("1", "true", "yes")
 MAX_POSTS_PER_FEED_PER_CYCLE = 2
+MAX_NEWS_AGE_HOURS = int(os.getenv("MAX_NEWS_AGE_HOURS", "24"))
 
 F1_KEYWORDS_PATTERN = re.compile(
     r"\b("
@@ -256,6 +257,85 @@ def build_telegram_caption(
             candidate = candidate[:max_chars]
 
     return candidate
+
+
+def telegram_api_request(method: str, payload: Dict[str, object]) -> bool:
+    """Trimite o cerere către Telegram Bot API și tratează erorile."""
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/{method}"
+    try:
+        resp = requests.post(url, json=payload, timeout=20)
+        data = resp.json()
+        if resp.status_code == 200 and data.get("ok"):
+            return True
+        logger.error("Eroare Telegram API (%s): %s", method, data.get("description", resp.text))
+        return False
+    except requests.RequestException as exc:
+        logger.error("Eroare de rețea Telegram API (%s): %s", method, exc)
+        return False
+
+
+def extract_media_from_entry(entry: object) -> Tuple[str, Optional[str]]:
+    """Extrage tipul media și URL-ul (video/photo/youtube) dintr-o intrare RSS."""
+    link = entry.get("link", "") if hasattr(entry, "get") else ""
+    if "youtube.com/watch" in link or "youtu.be/" in link:
+        return "youtube", link
+
+    media_content = entry.get("media_content") if hasattr(entry, "get") else None
+    if isinstance(media_content, list):
+        for item in media_content:
+            url = item.get("url")
+            medium = (item.get("medium") or "").lower()
+            if url and ("video" in medium or url.endswith(".mp4")):
+                return "video", url
+        for item in media_content:
+            url = item.get("url")
+            if url:
+                return "photo", url
+
+    enclosures = entry.get("enclosures") if hasattr(entry, "get") else None
+    if isinstance(enclosures, list):
+        for enc in enclosures:
+            url = enc.get("href") or enc.get("url")
+            mime = (enc.get("type") or "").lower()
+            if url and mime.startswith("video/"):
+                return "video", url
+            if url and mime.startswith("image/"):
+                return "photo", url
+
+    media_thumbnail = entry.get("media_thumbnail") if hasattr(entry, "get") else None
+    if isinstance(media_thumbnail, list) and media_thumbnail:
+        url = media_thumbnail[0].get("url")
+        if url:
+            return "photo", url
+
+    summary_html = (
+        (entry.get("summary") or entry.get("description") or "")
+        if hasattr(entry, "get")
+        else ""
+    )
+    if summary_html:
+        soup = BeautifulSoup(summary_html, "html.parser")
+        img = soup.find("img")
+        if img and img.get("src"):
+            return "photo", img.get("src")
+
+    return "text", None
+
+
+def verify_telegram_target() -> None:
+    """Verifică token-ul botului și accesul la canalul/grupa configurată."""
+    try:
+        me_resp = requests.get(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getMe",
+            timeout=15,
+        ).json()
+        if me_resp.get("ok"):
+            bot_info = me_resp.get("result", {})
+            logger.info(
+                "Bot activ: @%s",
+                bot_info.get("username") or bot_info.get("first_name"),
+            )
+        else:
             logger.error("Token Telegram invalid: %s", me_resp.get("description"))
 
         chat_resp = requests.get(
@@ -365,6 +445,28 @@ def is_formula1_news(title: str, summary: str, link: str) -> bool:
     return bool(F1_KEYWORDS_PATTERN.search(haystack))
 
 
+def is_entry_recent(entry: object, max_age_hours: int = MAX_NEWS_AGE_HOURS) -> bool:
+    """Verifică dacă o intrare RSS este suficient de recentă (nu este știre veche)."""
+    parsed_time = None
+    if hasattr(entry, "get"):
+        parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
+
+    if not parsed_time:
+        # Dacă feed-ul nu are dată clară, lăsăm istoricul anti-duplicate să decidă
+        return True
+
+    try:
+        published_dt = datetime.fromtimestamp(time.mktime(parsed_time), tz=timezone.utc)
+        now_dt = datetime.now(timezone.utc)
+        age_hours = (now_dt - published_dt).total_seconds() / 3600.0
+        if age_hours < -2:
+            # Toleranță mică pentru diferențe de fus orar / ceas server
+            return True
+        return age_hours <= max_age_hours
+    except (OverflowError, ValueError, TypeError):
+        return True
+
+
 def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) -> None:
     """Verifică feed-urile RSS și publică știrile noi."""
     for feed_info in RSS_FEEDS:
@@ -399,6 +501,9 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
             entry_id = entry.get("id") or entry.get("link")
             link = entry.get("link", "")
             if not entry_id or entry_id in posted_ids:
+                continue
+            if not is_entry_recent(entry):
+                logger.info("Sărită (știre veche > %dh): %s", MAX_NEWS_AGE_HOURS, entry.get("title", ""))
                 continue
             if posts_in_this_cycle >= MAX_POSTS_PER_FEED_PER_CYCLE:
                 break
