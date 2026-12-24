@@ -1,6 +1,6 @@
 name: Formula 1 Telegram Bot
 
- on:
+on:
  schedule:
  - cron: "*/30****"
  workflow_dispatch:
