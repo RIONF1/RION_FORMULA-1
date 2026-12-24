@@ -28,6 +28,10 @@ HISTORY_FILE = "posted_f1_news.json"
 RUN_ONCE = os.getenv("RUN_ONCE", "false").lower() in ("1", "true", "yes")
 MAX_POSTS_PER_FEED_PER_CYCLE = 2
 MAX_NEWS_AGE_HOURS = int(os.getenv("MAX_NEWS_AGE_HOURS", "24"))
+DEFAULT_F1_IMAGE_URL = os.getenv(
+    "DEFAULT_F1_IMAGE_URL",
+    "https://media.formula1.com/image/upload/f_auto,c_limit,w_1440,q_auto/f_auto/d_f1_default_poster.png/f1_default_poster",
+)
 
 F1_KEYWORDS_PATTERN = re.compile(
     r"\b("
@@ -278,7 +282,13 @@ def extract_media_from_entry(entry: object) -> Tuple[str, Optional[str]]:
     """Extrage tipul media și URL-ul (video/photo/youtube) dintr-o intrare RSS."""
     link = entry.get("link", "") if hasattr(entry, "get") else ""
     if "youtube.com/watch" in link or "youtu.be/" in link:
-        return "youtube", link
+        video_id = ""
+        if "v=" in link:
+            video_id = link.split("v=", 1)[1].split("&", 1)[0]
+        elif "youtu.be/" in link:
+            video_id = link.split("youtu.be/", 1)[1].split("?", 1)[0]
+        thumb = f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg" if video_id else DEFAULT_F1_IMAGE_URL
+        return "youtube", thumb
 
     media_content = entry.get("media_content") if hasattr(entry, "get") else None
     if isinstance(media_content, list):
@@ -319,7 +329,37 @@ def extract_media_from_entry(entry: object) -> Tuple[str, Optional[str]]:
         if img and img.get("src"):
             return "photo", img.get("src")
 
-    return "text", None
+    # Fallback: caută og:image / twitter:image în pagina articolului
+    og_image = fetch_article_image(link)
+    if og_image:
+        return "photo", og_image
+
+    # Ultimul fallback: imagine generică Formula 1 ca fiecare știre să aibă poză
+    return "photo", DEFAULT_F1_IMAGE_URL
+
+
+def fetch_article_image(link: str) -> Optional[str]:
+    """Extrage imaginea principală (og:image / twitter:image) din pagina articolului."""
+    if not link:
+        return None
+    try:
+        resp = requests.get(link, headers=HTTP_HEADERS, timeout=10)
+        if resp.status_code != 200:
+            return None
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for attr_name, attr_val in (
+            ("property", "og:image"),
+            ("name", "twitter:image"),
+            ("property", "twitter:image"),
+        ):
+            tag = soup.find("meta", attrs={attr_name: attr_val})
+            if tag and tag.get("content"):
+                img_url = str(tag.get("content")).strip()
+                if img_url.startswith("http"):
+                    return img_url
+    except Exception as exc:
+        logger.debug("Nu s-a putut extrage imaginea din %s: %s", link, exc)
+    return None
 
 
 def verify_telegram_target() -> None:
@@ -382,6 +422,16 @@ def post_news_to_telegram(
             f"▶️ {safe_link}\n\n"
             f"#Formula1 #F1 #F1Video"
         )
+        if media_url and telegram_api_request(
+            "sendPhoto",
+            {
+                "chat_id": TELEGRAM_CHANNEL_ID,
+                "photo": media_url,
+                "caption": message_text[:1024],
+                "parse_mode": "HTML",
+            },
+        ):
+            return True
         return telegram_api_request(
             "sendMessage",
             {
@@ -425,6 +475,18 @@ def post_news_to_telegram(
             },
         ):
             return True
+
+    # Dacă poza articolului a eșuat la descărcare de către Telegram, reîncearcă cu imaginea fallback F1
+    if media_url != DEFAULT_F1_IMAGE_URL and telegram_api_request(
+        "sendPhoto",
+        {
+            "chat_id": TELEGRAM_CHANNEL_ID,
+            "photo": DEFAULT_F1_IMAGE_URL,
+            "caption": caption,
+            "parse_mode": "HTML",
+        },
+    ):
+        return True
 
     return telegram_api_request(
         "sendMessage",
