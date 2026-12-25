@@ -1,4 +1,8 @@
-# ... existing code ...
+from datetime import datetime, timezone
+import html
+import logging
+from typing import Any, Dict
+
 def process_feed_entries(
     feed_config: Dict[str, Any],
     posted_entries: Dict[str, Any],
