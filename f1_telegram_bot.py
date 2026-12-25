@@ -9,7 +9,7 @@ CAPTION_MIN_CHARS = int(os.getenv("CAPTION_MIN_CHARS", "1000"))
 CAPTION_MAX_CHARS = int(os.getenv("CAPTION_MAX_CHARS", "1024"))
 DEFAULT_F1_IMAGE_URL = os.getenv(
     "DEFAULT_F1_IMAGE_URL",
-    "https://media.formula1.com/image/upload/f_auto,c_limit,w_1440,q_auto/f_auto/d_f1_default_poster.png/f1_default_poster",
+    "https://upload.wikimedia.org/wikipedia/commons/thumb/3/33/F1.svg/1280px-F1.svg.png",
 )
 # ... existing code ...
 def polish_romanian_text(text: str) -> str:
@@ -151,28 +151,28 @@ def build_telegram_caption(
 
     if len(candidate) < min_chars:
         needed = min_chars - len(candidate)
-        candidate = candidate + (" " * needed)
+        pad_phrases = [
+            " #F1News",
+            " #Motorsport",
+            " #GrandPrix",
+            " #Racing",
+        ]
+        while len(candidate) < min_chars:
+            for phrase in pad_phrases:
+                if len(candidate) >= min_chars:
+                    break
+                candidate += phrase[: max(1, min_chars - len(candidate))]
 
     if len(candidate) > max_chars:
         available_for_body = max_chars - len(header) - len(footer)
         if available_for_body < 60:
-            return candidate[:max_chars]
+            return candidate[:max_chars].strip()
         trimmed_body = truncate_text(html.unescape(body_escaped), available_for_body)
         candidate = f"{header}{html.escape(trimmed_body)}{footer}"
         if len(candidate) > max_chars:
-            candidate = candidate[:max_chars]
+            candidate = candidate[:max_chars].strip()
 
-    return candidate
-# ... existing code ...
-def post_news_to_telegram(
-    title_ro: str,
-    summary_ro: str,
-    link: str,
-    media_type: str,
-    media_url: Optional[str],
-    source_name: str,
-    extra_details_ro: str = "",
-) -> bool:
+    return candidate.strip()
     """Postează știrea pe Telegram garantând prezența unei poze și lungimea 1000-1024."""
     safe_title = html.escape(polish_romanian_text(title_ro))
     safe_source = html.escape(source_name)
