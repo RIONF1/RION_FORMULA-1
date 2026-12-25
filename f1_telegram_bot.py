@@ -7,9 +7,9 @@ import html
 import json
 import logging
 import os
+import re
 import time
 from typing import Dict, List, Optional, Set, Tuple
-import re
 
 import feedparser
 import requests
@@ -26,7 +26,7 @@ TELEGRAM_CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "@username_canalul_tau_f1
 CHECK_INTERVAL_SECONDS = 7200
 HISTORY_FILE = "posted_f1_news.json"
 RUN_ONCE = os.getenv("RUN_ONCE", "false").lower() in ("1", "true", "yes")
-MAX_POSTS_PER_FEED_PER_CYCLE = 2
+MAX_POSTS_PER_FEED_PER_CYCLE = int(os.getenv("MAX_POSTS_PER_FEED_PER_CYCLE", "2"))
 MAX_NEWS_AGE_HOURS = int(os.getenv("MAX_NEWS_AGE_HOURS", "24"))
 DEFAULT_F1_IMAGE_URL = os.getenv(
     "DEFAULT_F1_IMAGE_URL",
@@ -35,7 +35,7 @@ DEFAULT_F1_IMAGE_URL = os.getenv(
 
 F1_KEYWORDS_PATTERN = re.compile(
     r"\b("
-    r"formula\s*1|formula\s*one|f1|grand\s*prix|gp| FIA|paddock|pit\s*stop|pitlane|pole\s*position|"
+    r"formula\s*1|formula\s*one|f1|grand\s*prix|gp|fia|paddock|pit\s*stop|pitlane|pole\s*position|"
     r"drs|ers|verstappen|leclerc|hamilton|norris|russell|piastri|alonso|sainz|antonelli|bearman|"
     r"red\s*bull|ferrari|mercedes|mclaren|aston\s*martin|alpine|williams|haas|racing\s*bulls|audi|cadillac"
     r")\b",
@@ -74,6 +74,18 @@ RSS_FEEDS: List[Dict[str, str]] = [
         "strict_f1": "true",
     },
     {
+        "name": "Google News F1 (RO)",
+        "url": "https://news.google.com/rss/search?q=%22Formula+1%22+OR+F1+when:1d&hl=ro&gl=RO&ceid=RO:ro",
+        "lang": "ro",
+        "strict_f1": "true",
+    },
+    {
+        "name": "Google News F1 (EN)",
+        "url": "https://news.google.com/rss/search?q=%22Formula+1%22+when:1d&hl=en-US&gl=US&ceid=US:en",
+        "lang": "en",
+        "strict_f1": "true",
+    },
+    {
         "name": "Formula 1 Oficial (YouTube)",
         "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCB_qr75-ydFVKSF9Dmo6izg",
         "lang": "en",
@@ -86,7 +98,8 @@ HTTP_HEADERS = {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/124.0.0.0 Safari/537.36"
-    )
+    ),
+    "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
 }
 
 logging.basicConfig(
@@ -144,7 +157,6 @@ def translate_to_romanian(text: str, source_lang: str = "en") -> str:
 
     safe_text = text[:4500]
 
-    # Încercări cu backoff pentru GoogleTranslator (evită 429 / too many requests)
     for attempt in range(3):
         try:
             time.sleep(1.5 + attempt * 1.5)
@@ -158,7 +170,6 @@ def translate_to_romanian(text: str, source_lang: str = "en") -> str:
                 "GoogleTranslator încercarea %d/3 a eșuat (%s).", attempt + 1, exc
             )
 
-    # Fallback pe MyMemoryTranslator (limită mai mică, tăiem textul la 450 caractere)
     try:
         time.sleep(1.0)
         fallback_text = safe_text[:450]
@@ -223,12 +234,10 @@ def build_telegram_caption(
     )
     header = f"🏎️ <b>{safe_title}</b>\n\n"
 
-    # Combinăm rezumatul cu detalii suplimentare dacă sunt disponibile
     base_body = summary_ro.strip()
     if extra_details_ro.strip():
         base_body = f"{base_body}\n\n{extra_details_ro.strip()}".strip()
 
-    # Completăm controlat dacă suntem sub min_chars (folosind spații invizibile/context neutru doar la nevoie)
     filler_sentences = [
         " Urmărește canalul pentru rezultate, telemetrie, calificări și reacții oficiale din paddock.",
         " Analizele tehnice, penalizările și strategiile de pneuri rămân în prim-plan pe tot parcursul sezonului.",
@@ -245,12 +254,10 @@ def build_telegram_caption(
         body_escaped = html.escape(base_body)
         candidate = f"{header}{body_escaped}{footer}"
 
-    # Dacă încă e sub min_chars (de ex. titlu/link foarte scurt), adăugăm un separator discret la final
     if len(candidate) < min_chars:
         padding_needed = min_chars - len(candidate)
         candidate = candidate + ("\u200b" * padding_needed)
 
-    # Scurtăm strict la max_chars păstrând header și footer intacte
     if len(candidate) > max_chars:
         available_for_body = max_chars - len(header) - len(footer)
         if available_for_body < 50:
@@ -262,6 +269,10 @@ def build_telegram_caption(
 
     return candidate
 
+
+# ==============================================================================
+# 4. TELEGRAM API
+# ==============================================================================
 
 def telegram_api_request(method: str, payload: Dict[str, object]) -> bool:
     """Trimite o cerere către Telegram Bot API și tratează erorile."""
@@ -287,7 +298,11 @@ def extract_media_from_entry(entry: object) -> Tuple[str, Optional[str]]:
             video_id = link.split("v=", 1)[1].split("&", 1)[0]
         elif "youtu.be/" in link:
             video_id = link.split("youtu.be/", 1)[1].split("?", 1)[0]
-        thumb = f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg" if video_id else DEFAULT_F1_IMAGE_URL
+        thumb = (
+            f"https://img.youtube.com/vi/{video_id}/hqdefault.jpg"
+            if video_id
+            else DEFAULT_F1_IMAGE_URL
+        )
         return "youtube", thumb
 
     media_content = entry.get("media_content") if hasattr(entry, "get") else None
@@ -329,18 +344,16 @@ def extract_media_from_entry(entry: object) -> Tuple[str, Optional[str]]:
         if img and img.get("src"):
             return "photo", img.get("src")
 
-    # Fallback: caută og:image / twitter:image în pagina articolului
     og_image = fetch_article_image(link)
     if og_image:
         return "photo", og_image
 
-    # Ultimul fallback: imagine generică Formula 1 ca fiecare știre să aibă poză
     return "photo", DEFAULT_F1_IMAGE_URL
 
 
 def fetch_article_image(link: str) -> Optional[str]:
     """Extrage imaginea principală (og:image / twitter:image) din pagina articolului."""
-    if not link:
+    if not link or "news.google.com" in link:
         return None
     try:
         resp = requests.get(link, headers=HTTP_HEADERS, timeout=10)
@@ -476,7 +489,6 @@ def post_news_to_telegram(
         ):
             return True
 
-    # Dacă poza articolului a eșuat la descărcare de către Telegram, reîncearcă cu imaginea fallback F1
     if media_url != DEFAULT_F1_IMAGE_URL and telegram_api_request(
         "sendPhoto",
         {
@@ -499,6 +511,10 @@ def post_news_to_telegram(
     )
 
 
+# ==============================================================================
+# 5. FILTRARE ȘI CICLU PRINCIPAL
+# ==============================================================================
+
 def is_formula1_news(title: str, summary: str, link: str) -> bool:
     """Verifică dacă o știre este strict despre Formula 1."""
     haystack = f"{title} {summary} {link}"
@@ -514,7 +530,6 @@ def is_entry_recent(entry: object, max_age_hours: int = MAX_NEWS_AGE_HOURS) -> b
         parsed_time = entry.get("published_parsed") or entry.get("updated_parsed")
 
     if not parsed_time:
-        # Dacă feed-ul nu are dată clară, lăsăm istoricul anti-duplicate să decidă
         return True
 
     try:
@@ -522,7 +537,6 @@ def is_entry_recent(entry: object, max_age_hours: int = MAX_NEWS_AGE_HOURS) -> b
         now_dt = datetime.now(timezone.utc)
         age_hours = (now_dt - published_dt).total_seconds() / 3600.0
         if age_hours < -2:
-            # Toleranță mică pentru diferențe de fus orar / ceas server
             return True
         return age_hours <= max_age_hours
     except (OverflowError, ValueError, TypeError):
@@ -530,14 +544,14 @@ def is_entry_recent(entry: object, max_age_hours: int = MAX_NEWS_AGE_HOURS) -> b
 
 
 def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) -> None:
-    """Verifică feed-urile RSS și publică știrile noi."""
+    """Verifică feed-urile RSS și publică știrile noi pe Telegram."""
     for feed_info in RSS_FEEDS:
         source_name = feed_info["name"]
         feed_url = feed_info["url"]
         source_lang = feed_info.get("lang", "en")
         strict_f1 = feed_info.get("strict_f1", "true").lower() == "true"
 
-        logger.info("Verific sursa: %s", source_name)
+        logger.info("Verific sursa: %s (%s)", source_name, feed_url)
         try:
             resp = requests.get(feed_url, headers=HTTP_HEADERS, timeout=15)
             resp.raise_for_status()
@@ -546,9 +560,11 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
             logger.error("Nu s-a putut citi feed-ul %s: %s", source_name, exc)
             continue
 
-        if not parsed_feed.entries:
-            logger.warning("Nicio intrare găsită pentru %s.", source_name)
+        entries_count = len(parsed_feed.entries or [])
+        if entries_count == 0:
+            logger.warning("Nicio intrare găsită pentru %s (HTTP %s).", source_name, resp.status_code)
             continue
+        logger.info("Sursa %s: %d intrări găsite.", source_name, entries_count)
 
         entries_to_process = parsed_feed.entries
         if is_first_run:
@@ -565,7 +581,11 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
             if not entry_id or entry_id in posted_ids:
                 continue
             if not is_entry_recent(entry):
-                logger.info("Sărită (știre veche > %dh): %s", MAX_NEWS_AGE_HOURS, entry.get("title", ""))
+                logger.info(
+                    "Sărită (știre veche > %dh): %s",
+                    MAX_NEWS_AGE_HOURS,
+                    entry.get("title", ""),
+                )
                 continue
             if posts_in_this_cycle >= MAX_POSTS_PER_FEED_PER_CYCLE:
                 break
@@ -586,7 +606,7 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
                 extra_details_ro = fetch_article_details(link, source_lang)
             media_type, media_url = extract_media_from_entry(entry)
 
-            if post_news_to_telegram(
+            telegram_ok = post_news_to_telegram(
                 title_ro=title_ro,
                 summary_ro=summary_ro,
                 link=link,
@@ -594,7 +614,9 @@ def check_and_publish_feeds(posted_ids: Set[str], is_first_run: bool = False) ->
                 media_url=media_url,
                 source_name=source_name,
                 extra_details_ro=extra_details_ro,
-            ):
+            )
+
+            if telegram_ok:
                 posted_ids.add(entry_id)
                 save_posted_history(posted_ids)
                 posts_in_this_cycle += 1
