@@ -45,7 +45,7 @@ def compute_popularity_score(
     # 4. Bonus pentru noutate (articolele mai recente urcă în clasament)
     age_hours = get_entry_age_hours(entry)
     if age_hours is not None:
-        score += max(0.0, 24.0 - min(age_hours, 24.0)) * 0.8
+        score += max(0.0, 48.0 - min(age_hours, 48.0)) * 0.8
 
     return score
 
